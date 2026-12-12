@@ -2,6 +2,8 @@
 
 Distribution Linux minimale pour **ARM64 (aarch64)**, construite *from scratch* (sans Buildroot ni Yocto) à partir des sources officielles : noyau Linux, BusyBox et PHP. Elle est validée dans **QEMU**, puis portée sur **Raspberry Pi**.
 
+Le rapport technique est dans [`RAPPORT.md`](RAPPORT.md) ; les captures d'écran dans [`docs/captures/`](docs/captures/).
+
 ## Environnement de build
 
 | Élément | Choix |
@@ -10,7 +12,9 @@ Distribution Linux minimale pour **ARM64 (aarch64)**, construite *from scratch* 
 | Compilateur croisé | `gcc-aarch64-linux-gnu` 14.2 (paquet Debian, version figée par apt) |
 | Noyau | Linux 6.12 (LTS) — kernel.org |
 | BusyBox | 1.36.1 — busybox.net |
-| Émulateur | QEMU 10 (`qemu-system-aarch64`, machine `virt`, CPU Cortex-A53) |
+| PHP | 8.4.25 (`php-cgi`) — php.net |
+| Noyau Raspberry Pi | branche `rpi-6.12.y` — github.com/raspberrypi/linux |
+| Émulateur | QEMU 10 (`qemu-system-aarch64`, machines `virt` et `raspi3b`) |
 
 Les versions sont centralisées dans `scripts/env.sh`. Les archives sont vérifiées par **SHA-256** et les fichiers `.config` sont sauvegardés dans `configs/` : relancer les scripts reproduit exactement le même système.
 
@@ -19,14 +23,22 @@ Les versions sont centralisées dans `scripts/env.sh`. Les archives sont vérifi
 ```
 scripts/
   env.sh              variables communes (versions, chemins, toolchain)
-  00-install-deps.sh  installe la toolchain croisée et QEMU
-  01-kernel.sh        télécharge, vérifie, configure et compile le noyau -> out/Image
-  02-busybox.sh       compile BusyBox en statique
-  03-rootfs.sh        construit l'arborescence de la cible (rootfs/)
+  00-install-deps.sh  installe la toolchain croisée, QEMU et les outils
+  01-kernel.sh        noyau mainline arm64 (QEMU virt) -> out/Image
+  02-busybox.sh       BusyBox statique
+  02b-php.sh          php-cgi statique
+  03-rootfs.sh        arborescence de la cible (rootfs/) : BusyBox + PHP + site
   04-initramfs.sh     génère out/initramfs.cpio.gz
-  05-qemu.sh          démarre le système dans QEMU
-files/init            script de démarrage (PID 1)
-configs/              configurations noyau et BusyBox sauvegardées
+  05-qemu.sh          démarre la cible dans QEMU (machine virt, VirtIO)
+  06-rpi-kernel.sh    noyau officiel Raspberry Pi + Device Trees -> out/rpi/
+  07-sdcard.sh        image de carte SD -> out/rpi/sdcard.img
+  08-qemu-rpi.sh      démarre la cible dans QEMU (Raspberry Pi 3B)
+files/
+  init                script de démarrage (PID 1)
+  overlay/            fichiers copiés tels quels dans le rootfs (httpd.conf, php.ini, site, DHCP)
+  rpi/                config.txt et cmdline.txt de la partition de boot du Pi
+configs/              configurations noyau/BusyBox/PHP, commit du noyau Pi, empreintes du firmware
+docs/captures/        captures d'écran des tests
 ```
 
 `dl/`, `build/`, `rootfs/` et `out/` sont générés et exclus du dépôt (`.gitignore`).
@@ -37,9 +49,14 @@ configs/              configurations noyau et BusyBox sauvegardées
 ./scripts/00-install-deps.sh
 ./scripts/01-kernel.sh      # ~1 h sur 4 cœurs
 ./scripts/02-busybox.sh
+./scripts/02b-php.sh        # ~3 min
 ./scripts/03-rootfs.sh
 ./scripts/04-initramfs.sh
-./scripts/05-qemu.sh        # quitter : Ctrl-A puis X
+./scripts/05-qemu.sh        # QEMU virt ; page web sur http://<IP de la VM>:8080/
+# Raspberry Pi
+./scripts/06-rpi-kernel.sh  # ~1 h
+./scripts/07-sdcard.sh
+./scripts/08-qemu-rpi.sh    # Pi 3B émulé ; quitter QEMU : Ctrl-A puis X
 ```
 
 ## Séquence de démarrage
@@ -79,10 +96,29 @@ QEMU (firmware virt)
 | `Kernel panic - not syncing: No working init found` | `/init` absent, non exécutable ou avec des fins de ligne CRLF |
 | `Kernel panic ... Attempted to kill init` | le script `/init` s'est terminé |
 | `unable to open an initial console` | `/dev/console` absent de l'initramfs |
-| Aucun affichage | mauvaise console (`console=ttyAMA0` requis sur `virt`) |
+| Aucun affichage | mauvaise console (`console=ttyAMA0` requis sur `virt` ; sur Pi 3 voir l'incident de la semaine 3) |
 
 Le journal de boot est consultable sur la cible : `cat /var/log/boot.log`.
 
+## Semaine 1 — Captures
+
+Noyau mainline compilé (67 min) et BusyBox vérifiée **statique et strippée** :
+
+![Compilation du noyau](docs/captures/s1-01-noyau-compile.png)
+![BusyBox statique](docs/captures/s1-02-busybox-statique.png)
+
+Démarrage dans QEMU jusqu'au shell, sans Kernel Panic (CPU `0xd03` = Cortex-A53) :
+
+![Boot QEMU](docs/captures/s1-03-boot-qemu.png)
+
+Arborescence minimale, systèmes de fichiers montés par `/init` (`/tmp` et `/run` en `nosuid,nodev`) :
+
+![Arborescence](docs/captures/s1-04-arborescence.png)
+![Montages](docs/captures/s1-05-montages.png)
+
+Journal de boot conservé dans `/var/log/boot.log`, et shell relancé après `exit` (PID 1 ne meurt jamais) :
+
+![boot.log et relance du shell](docs/captures/s1-06-bootlog-pid1.png)
 
 ## Semaine 2 — Service web PHP et réseau
 
@@ -126,6 +162,26 @@ Le journal de boot est consultable sur la cible : `cat /var/log/boot.log`.
 | Pas de journalisation structurée ni de rotation | journaux en RAM, perdus au redémarrage | à externaliser (syslog distant) en production |
 
 En résumé, ce serveur convient à une **interface d'administration locale** sur un réseau isolé, pas à une exposition directe sur Internet.
+
+### Captures
+
+`php-cgi` compilé en statique (ARM aarch64, 5,8 Mo) :
+
+![php-cgi statique](docs/captures/s2-01-php-cgi-statique.png)
+
+Boot avec bail DHCP (`10.0.2.15`) et httpd lancé sous l'utilisateur `www` (uid 33) :
+
+![Boot avec DHCP](docs/captures/s2-02-boot-dhcp.png)
+![httpd sous www](docs/captures/s2-03-httpd-www.png)
+
+Première tentative : 404 sur `/` (limite de la directive `I:`), puis page PHP dynamique servie depuis le poste Windows :
+
+![404 sur l'index](docs/captures/s2-04-index-404.png)
+![Page PHP](docs/captures/s2-05-page-php.png)
+
+Test XSS : le code injecté est affiché comme du texte, pas exécuté :
+
+![Test XSS](docs/captures/s2-06-test-xss.png)
 
 ## Semaine 3 — Portage Raspberry Pi
 
@@ -172,6 +228,28 @@ Correction : appliquer l'overlay `disable-bt` au Device Tree avec `fdtoverlay`, 
 
 La page PHP est accessible depuis Windows sur `http://192.168.218.150:8080/`.
 
+### Captures
+
+Noyau Raspberry Pi compilé et Device Trees de toute la gamme (Pi 3, 3B+, 4, Zero 2…) :
+
+![Noyau Raspberry Pi](docs/captures/s3-01-noyau-rpi-dtb.png)
+
+Image de carte SD : partition FAT32 amorçable avec firmware, noyau, initramfs et configuration :
+
+![Image SD](docs/captures/s3-02-image-sd.png)
+
+Diagnostic de l'absence de console grâce à `earlycon` :
+
+![Diagnostic console](docs/captures/s3-03-diagnostic-console.png)
+
+Démarrage sur le Raspberry Pi 3 Model B émulé : carte SD détectée, DHCP sur `usb0`, bannière :
+
+![Boot Raspberry Pi 3](docs/captures/s3-04-boot-rpi3.png)
+
+Page PHP servie par le « Pi » (noyau `6.12.119-tp-arm64+`, date au 01/01/1970 faute de RTC) :
+
+![Page PHP sur le Pi](docs/captures/s3-05-page-php-rpi.png)
+
 ### Limites et pistes d'amélioration
 
 | Constat | Explication | Amélioration |
@@ -180,6 +258,7 @@ La page PHP est accessible depuis Windows sur `http://192.168.218.150:8080/`.
 | `kernel8.img` de 68 Mo | `CONFIG_MODULES=n` intègre tous les pilotes prévus en modules | ne garder que les pilotes du matériel présent : noyau plus léger et **surface d'attaque réduite** |
 | Pas de Wi-Fi ni de Bluetooth | firmware non fourni, pilotes inutiles | volontaire : moins de services exposés |
 | Validation en émulation | pas de Pi disponible | `sdcard.img` prête à être écrite avec Raspberry Pi Imager ; prévoir un câble série USB-TTL (GPIO 14/15, 115200 bauds) pour suivre le boot |
+
 ## Avancement
 
 - [x] Semaine 1 — toolchain, noyau arm64, BusyBox statique, `/init`, initramfs, boot QEMU
