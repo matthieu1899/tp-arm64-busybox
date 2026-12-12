@@ -8,7 +8,8 @@ sudo apt install -y \
   libssl-dev libelf-dev libncurses-dev \
   gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu libc6-dev-arm64-cross \
   qemu-system-arm \
-  wget xz-utils bzip2 cpio fakeroot file git
+  wget xz-utils bzip2 cpio fakeroot file git \
+  pkg-config tmux dosfstools mtools fdisk
 
 echo
 echo "== Vérification de la toolchain =="

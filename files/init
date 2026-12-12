@@ -18,14 +18,23 @@ mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
 dmesg > /var/log/boot.log       # journal de boot consultable depuis le shell
 dmesg -n 3                       # n'affiche plus que les erreurs noyau sur la console
 
-# 3. Réseau : boucle locale + DHCP sur eth0 (QEMU : 10.0.2.15 ; Raspberry Pi : réseau de l'école)
+# 3. Réseau : on attend la première carte filaire (eth0 sur QEMU virt et Raspberry Pi ;
+#    sur le Pi, la carte est sur le bus USB et apparaît quelques secondes après le boot)
 ip link set lo up
-if ip link show eth0 >/dev/null 2>&1; then
-  ip link set eth0 up
+IFACE=""
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  for n in /sys/class/net/eth* /sys/class/net/end* /sys/class/net/usb*; do
+    [ -e "$n" ] && { IFACE="${n##*/}"; break; }
+  done
+  [ -n "$IFACE" ] && break
+  sleep 1
+done
+if [ -n "$IFACE" ]; then
+  ip link set "$IFACE" up
   # -t 5 -T 3 : 5 tentatives espacées de 3 s ; -b : passe en arrière-plan si pas de bail
-  udhcpc -i eth0 -s /usr/share/udhcpc/default.script -t 5 -T 3 -b
+  udhcpc -i "$IFACE" -s /usr/share/udhcpc/default.script -t 5 -T 3 -b
 else
-  echo "ATTENTION : aucune interface eth0 détectée"
+  echo "ATTENTION : aucune interface réseau filaire détectée"
 fi
 
 # 4. Serveur web : httpd ouvre le port 80 en root puis abandonne ses droits (uid/gid 33 = www)
@@ -33,13 +42,14 @@ touch /var/log/httpd.log /var/log/php_errors.log
 chown 33:33 /var/log/php_errors.log
 httpd -f -v -p 80 -u 33:33 -h /var/www -c /etc/httpd.conf >> /var/log/httpd.log 2>&1 &
 
-IP=$(ip -4 -o addr show eth0 2>/dev/null | awk '{print $4}')
+IP=$(ip -4 -o addr show "${IFACE:-eth0}" 2>/dev/null | awk '{print $4}')
 
 echo
 echo "========================================"
 echo " Linux embarqué ARM64 — BusyBox + PHP"
+echo " Carte : $(tr -d '\0' < /proc/device-tree/model 2>/dev/null || echo inconnue)"
 echo " Noyau : $(uname -r) ($(uname -m))"
-echo " IP    : ${IP:-aucune}"
+echo " IP    : ${IP:-aucune} (${IFACE:-pas d'interface})"
 echo " Web   : httpd sur le port 80"
 echo " Boot en $(cut -d' ' -f1 /proc/uptime) s"
 echo "========================================"

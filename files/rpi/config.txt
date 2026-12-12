@@ -1,0 +1,12 @@
+# config.txt — lu par le firmware du GPU au démarrage du Raspberry Pi
+# Noyau 64 bits compilé par scripts/06-rpi-kernel.sh
+arm_64bit=1
+kernel=kernel8.img
+# Initramfs BusyBox + PHP de la semaine 2, chargé juste après le noyau
+initramfs initramfs.cpio.gz followkernel
+# Console série sur les broches GPIO 14 (TX) / 15 (RX), 115200 bauds
+enable_uart=1
+# Désactive le Bluetooth pour rendre l'UART PL011 (ttyAMA0) aux broches GPIO
+dtoverlay=disable-bt
+# Pas de mémoire réservée inutilement au GPU (système sans affichage graphique)
+gpu_mem=16
