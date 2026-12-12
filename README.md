@@ -126,8 +126,62 @@ Le journal de boot est consultable sur la cible : `cat /var/log/boot.log`.
 | Pas de journalisation structurée ni de rotation | journaux en RAM, perdus au redémarrage | à externaliser (syslog distant) en production |
 
 En résumé, ce serveur convient à une **interface d'administration locale** sur un réseau isolé, pas à une exposition directe sur Internet.
+
+## Semaine 3 — Portage Raspberry Pi
+
+Faute de Raspberry Pi physique, le portage est validé dans QEMU en mode **Raspberry Pi 3 Model B** (`-M raspi3b` : SoC BCM2837, UART PL011, USB DWC2, carte réseau USB). L'image de carte SD produite est celle qui serait écrite sur un vrai Pi.
+
+### Étapes
+
+| Script | Rôle |
+|---|---|
+| `scripts/06-rpi-kernel.sh` | clone le noyau **officiel** `github.com/raspberrypi/linux` (branche `rpi-6.12.y`, commit tracé dans `configs/kernel-rpi.commit`), configuration `bcm2711_defconfig` (Pi 3, Pi 4, Zero 2), compile `kernel8.img` + Device Trees + overlays |
+| `scripts/07-sdcard.sh` | construit `sdcard.img` (256 Mo, MBR, une partition FAT32 de boot) sans droits root, avec `mkfs.vfat` + `mtools` + `sfdisk` |
+| `scripts/08-qemu-rpi.sh` | démarre le Pi 3B émulé avec redirection du port 8080 vers le port 80 |
+
+Contenu de la partition de boot : firmware du GPU (`bootcode.bin`, `start*.elf`, `fixup*.dat`, empreintes dans `configs/rpi-firmware.sha256`), `kernel8.img`, fichiers `.dtb`, `overlays/`, `initramfs.cpio.gz`, `config.txt`, `cmdline.txt`.
+
+**L'initramfs est celui de la semaine 2 : BusyBox et php-cgi n'ont pas été recompilés.** Seul `/init` a évolué : il attend désormais la première carte filaire (`eth*`, `end*` ou `usb*`), car sur le Pi la carte réseau est sur le bus USB et apparaît quelques secondes après le boot (`usb0` dans QEMU, `eth0` sur un Pi 3 réel).
+
+### Séquence de démarrage sur un vrai Pi
+
+    GPU : ROM -> bootcode.bin -> start.elf (lit config.txt, applique les overlays)
+      -> charge kernel8.img + bcm2710-rpi-3-b.dtb + initramfs.cpio.gz, passe cmdline.txt
+        -> CPU ARM64 : noyau Linux -> /init (PID 1) -> udhcpc -> httpd + php-cgi
+
+Dans QEMU, le firmware du GPU n'est pas exécuté : noyau, Device Tree et initramfs sont fournis directement.
+
+### Incident traité : pas de console au démarrage
+
+Symptôme : QEMU tourne, la page web répond plus tard, mais rien ne s'affiche. Diagnostic avec `earlycon` (sortie série dès les premières instructions) puis lecture des journaux :
+
+    bcm2835-aux-uart 3f215040.serial: probe ... failed with error -22
+    hci_uart_bcm serial0-0: probe ... failed with error -5
+    Warning: unable to open an initial console.
+
+- le **mini UART** (`ttyS0`) a besoin d'une horloge fournie par le firmware, absente dans QEMU ;
+- le **PL011** (`ttyAMA0`) est attribué au **Bluetooth** par le Device Tree du Pi 3.
+
+Correction : appliquer l'overlay `disable-bt` au Device Tree avec `fdtoverlay`, comme le fait le firmware d'un vrai Pi avec la ligne `dtoverlay=disable-bt` de `config.txt`. Le PL011 redevient la console (`console=ttyAMA0`).
+
+### Résultat
+
+    Carte : Raspberry Pi 3 Model B
+    Noyau : 6.12.119-tp-arm64+ (aarch64)
+    IP    : 10.0.2.15/24 (usb0)
+
+La page PHP est accessible depuis Windows sur `http://192.168.218.150:8080/`.
+
+### Limites et pistes d'amélioration
+
+| Constat | Explication | Amélioration |
+|---|---|---|
+| Date au 01/01/1970 | le Pi n'a **pas d'horloge RTC** sauvegardée | client NTP au démarrage (`ntpd` de BusyBox) ou module RTC ; sans heure correcte, journaux faux et certificats TLS refusés |
+| `kernel8.img` de 68 Mo | `CONFIG_MODULES=n` intègre tous les pilotes prévus en modules | ne garder que les pilotes du matériel présent : noyau plus léger et **surface d'attaque réduite** |
+| Pas de Wi-Fi ni de Bluetooth | firmware non fourni, pilotes inutiles | volontaire : moins de services exposés |
+| Validation en émulation | pas de Pi disponible | `sdcard.img` prête à être écrite avec Raspberry Pi Imager ; prévoir un câble série USB-TTL (GPIO 14/15, 115200 bauds) pour suivre le boot |
 ## Avancement
 
 - [x] Semaine 1 — toolchain, noyau arm64, BusyBox statique, `/init`, initramfs, boot QEMU
 - [x] Semaine 2 — réseau VirtIO, PHP-CGI statique, httpd BusyBox, accès depuis le réseau
-- [ ] Semaine 3 — portage Raspberry Pi, DHCP (udhcpc)
+- [x] Semaine 3 — portage Raspberry Pi (QEMU raspi3b), DHCP (udhcpc), image SD
